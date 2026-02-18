@@ -158,3 +158,34 @@ psdecode.net/
 3. **Execution** -- Runs the script inside the sandboxed runspace with a custom PSHost and fake Windows environment. Interactive prompts are intercepted, assembly loads are monitored, and intercepted content is written as numbered layers.
 
 4. **Post-processing** -- Extracts binary artifacts from text layers, applies MITRE ATT&CK tags, collects file drops from the fake filesystem.
+
+## Related Research
+
+Academic papers on PowerShell deobfuscation and malware detection. Most report strong numbers but never released code.
+
+### Papers Without Published Tools
+
+| Paper | Venue | Claimed Result |
+|-------|-------|---------------|
+| Detecting Malicious PowerShell using Deep Neural Networks (Hendler, Kels, Rubin — Microsoft) | ACM AsiaCCS 2018 | AUC ~0.99 |
+| AMSI-Based Detection using Contextual Embeddings (Hendler, Kels, Rubin — Microsoft) | ACM AsiaCCS 2020 | 90% TPR, <0.1% FPR |
+| PSDEM: A Feasible De-Obfuscation Method (Liu et al.) | IEEE ISCC 2018 | High FP, couldn't handle unknowns |
+| MPSAutodetect (Alahmadi et al.) | Computers & Security 2022 | 98% TPR, 0.6% FPR |
+| AST2Vec: Robust Neural Code Representation (Miao et al.) | SciSec 2023 | 97.76% accuracy |
+| Power-ASTNN (Zhang et al.) | Computers & Security 2025 | 98.87% accuracy, AUC >0.995 |
+| Transformer-Based Original Content Recovery (Dedek & Scherer) | ICONIP 2022 | 92% full recovery, 100% ≥90% recovery |
+| Sentence Transformer + Similarity Learning (Fu, Song, Ding, Alaca) | ACM TOPS 2025 | 99.01–99.73% accuracy |
+| Command-line Obfuscation Detection using Small LMs (Outrata, Polak, Kopp — Cisco) | arXiv 2024 | Precision 0.9996, Recall 0.9991 |
+| Static Detection via Word Embeddings (Mimura & Tajiri) | Internet of Things 2021 | F1 0.995 |
+| GCN-based Detection (Choi) | MDPI Applied Sciences 2021 | +8.2% improvement |
+| Malicious PS Detection using Attention | MDPI Electronics 2020 | 96.5% detection rate |
+| AI-based Detection with Feature Optimizations (Song et al.) | ETRI Journal 2021 | 98% detection |
+
+### Papers That DID Release Code
+
+| Paper | Venue | Result | Code |
+|-------|-------|--------|------|
+| Li et al. — Semantic-Aware Deobfuscation | ACM CCS 2019 | 93.2% similarity recovery | [GitHub](https://github.com/li-zhenyuan/Effective-and-Light-Weight-Deobfuscation-and-Semantic-Aware-Attack-Detection-for-PowerShell-Scripts) |
+| PowerPeeler | ACM CCS 2024 | 95% deobfuscation correctness | [Gitee](https://gitee.com/snowroll/powerpeeler) |
+| PowerDrive | DIMVA 2019 | 4,642 scripts analyzed | [GitHub](https://github.com/denisugarte/PowerDrive) |
+| Invoke-Deobfuscation | IEEE DSN 2022 | 46% obfuscation score reduction | [Gitee](https://gitee.com/snowroll/invoke-deobfuscation) |
