@@ -4,7 +4,12 @@ Compiled .NET 8 PowerShell deobfuscator. Hosts the PowerShell engine directly to
 
 Replaces the `deobfuscate_ps.ps1` + `psdecode` shell wrapper with a single self-contained binary.
 
-**This tool executes malware to extract its payloads. Run it inside Docker to limit exposure.**
+> **WARNING: This tool executes real malware.** The sandbox intercepts most
+> execution paths, but PowerShell is a full language runtime — novel techniques
+> can bypass proxy functions. Even with Docker, **always run this on a dedicated
+> malware analysis VM or disposable host**, never on a workstation with access to
+> production networks, credentials, or sensitive data. Docker adds isolation but
+> is not a security boundary against a determined adversary.
 
 ## Docker (recommended)
 
