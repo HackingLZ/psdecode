@@ -280,6 +280,14 @@ class Program
                         w.WriteLine(body);
                     }
                 }
+
+                // Per-layer IOCs and MITRE tags
+                if (!opts.Quiet)
+                {
+                    string fullText = desc + " " + body;
+                    PrintLayerIOCs(w, fullText, DIM, YELLOW, RESET);
+                    PrintLayerTags(w, tmpDir, num, DIM, RESET);
+                }
                 w.WriteLine();
             }
         }
@@ -334,6 +342,113 @@ class Program
             }
             w.WriteLine();
         }
+    }
+
+    static void PrintLayerIOCs(TextWriter w, string text, string DIM, string YELLOW, string RESET)
+    {
+        var iocs = new List<(string type, string value)>();
+
+        // URLs
+        foreach (System.Text.RegularExpressions.Match m in
+            System.Text.RegularExpressions.Regex.Matches(text, @"https?://[^\s""'<>\)\]\}]+"))
+        {
+            string url = m.Value.TrimEnd(',', ';', ')', ']', '}');
+            if (url.Length >= 10)
+                iocs.Add(("URL", url));
+        }
+
+        // IP addresses (non-loopback, non-local, non-version-number)
+        foreach (System.Text.RegularExpressions.Match m in
+            System.Text.RegularExpressions.Regex.Matches(text, @"\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b"))
+        {
+            string ip = m.Groups[1].Value;
+            if (ip.StartsWith("127.") || ip.StartsWith("0.") || ip.StartsWith("10.") ||
+                ip.StartsWith("192.168.") || ip == "1.1.1.1" || ip == "255.255.255.255")
+                continue;
+            // Skip version numbers (x.0.0.0 patterns often from User-Agent strings)
+            if (ip.EndsWith(".0.0.0") || ip.EndsWith(".0.0"))
+                continue;
+            // Skip if embedded inside a User-Agent string context
+            int idx = m.Index;
+            if (idx > 10)
+            {
+                string context = text.Substring(Math.Max(0, idx - 40), Math.Min(80, text.Length - Math.Max(0, idx - 40)));
+                if (context.Contains("Chrome/") || context.Contains("Safari/") ||
+                    context.Contains("Firefox/") || context.Contains("AppleWebKit/"))
+                    continue;
+            }
+            iocs.Add(("IP", ip));
+        }
+
+        // File paths (Windows-style)
+        foreach (System.Text.RegularExpressions.Match m in
+            System.Text.RegularExpressions.Regex.Matches(text, @"[A-Z]:\\(?:Users|Windows|ProgramData|Program Files|Temp)[\\][^\s""'<>;]+"))
+        {
+            iocs.Add(("Path", m.Value));
+        }
+
+        // Registry keys
+        foreach (System.Text.RegularExpressions.Match m in
+            System.Text.RegularExpressions.Regex.Matches(text, @"HK(?:CU|LM|CR|U|CC):[^\s""'<>;]+"))
+        {
+            iocs.Add(("Registry", m.Value));
+        }
+
+        // Domains (from URLs or standalone)
+        foreach (System.Text.RegularExpressions.Match m in
+            System.Text.RegularExpressions.Regex.Matches(text, @"(?:https?://)?([a-zA-Z0-9][-a-zA-Z0-9]*\.[a-zA-Z]{2,}(?:\.[a-zA-Z]{2,})*)"))
+        {
+            string domain = m.Groups[1].Value.ToLowerInvariant();
+            if (domain.EndsWith(".exe") || domain.EndsWith(".dll") || domain.EndsWith(".ps1") ||
+                domain.EndsWith(".txt") || domain.EndsWith(".zip") || domain.EndsWith(".bat"))
+                continue; // Not a domain, it's a filename with extension
+            // Skip common non-IOC domains
+            if (domain == "system.net" || domain == "system.io" || domain.StartsWith("system.") ||
+                domain == "microsoft.com" || domain.Contains("powershell"))
+                continue;
+        }
+
+        // Deduplicate
+        var seen = new HashSet<string>();
+        var unique = new List<(string type, string value)>();
+        foreach (var ioc in iocs)
+        {
+            if (seen.Add($"{ioc.type}:{ioc.value}"))
+                unique.Add(ioc);
+        }
+
+        if (unique.Count > 0)
+        {
+            w.Write($"  {DIM}IOCs:");
+            foreach (var (type, value) in unique)
+                w.Write($" {YELLOW}[{type}]{RESET}{DIM} {value}");
+            w.WriteLine(RESET);
+        }
+    }
+
+    static void PrintLayerTags(TextWriter w, string tmpDir, int layerNum, string DIM, string RESET)
+    {
+        string metaFile = Path.Combine(tmpDir, $"layer_{layerNum}.meta.json");
+        if (!File.Exists(metaFile)) return;
+
+        try
+        {
+            var json = JsonDocument.Parse(File.ReadAllText(metaFile));
+            if (!json.RootElement.TryGetProperty("tags", out var tagsArr)) return;
+
+            var tagStrs = new List<string>();
+            foreach (var tag in tagsArr.EnumerateArray())
+            {
+                string id = tag.GetProperty("id").GetString() ?? "";
+                string name = tag.GetProperty("name").GetString() ?? "";
+                if (!string.IsNullOrEmpty(id))
+                    tagStrs.Add($"{id} ({name})");
+            }
+
+            if (tagStrs.Count > 0)
+                w.WriteLine($"  {DIM}ATT&CK: {string.Join(", ", tagStrs)}{RESET}");
+        }
+        catch { }
     }
 
     static void PrintBehaviorSummary(TextWriter w, string tmpDir, string BOLD, string CYAN, string RESET)

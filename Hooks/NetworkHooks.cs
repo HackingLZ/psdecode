@@ -34,16 +34,22 @@ if ($typeLower -match 'net\.webclient$' -or $typeLower -match 'system\.net\.webc
     $stub = [PSCustomObject]@{}
     $stub | Add-Member -MemberType ScriptMethod -Name 'DownloadString' -Value {
         param([string]$url)
-        Write-Layer -Description ""WebClient.DownloadString intercepted: $url"" -Content ""URL: $url"" -Source ""runtime""
+        if (-not [string]::IsNullOrWhiteSpace($url)) {
+            Write-Layer -Description ""WebClient.DownloadString intercepted: $url"" -Content ""URL: $url"" -Source ""runtime""
+        }
         return """"
     }
     $stub | Add-Member -MemberType ScriptMethod -Name 'DownloadFile' -Value {
         param([string]$url, [string]$path)
-        Write-Layer -Description ""WebClient.DownloadFile intercepted: $url"" -Content ""URL: $url`nPath: $path"" -Source ""runtime""
+        if (-not [string]::IsNullOrWhiteSpace($url)) {
+            Write-Layer -Description ""WebClient.DownloadFile intercepted: $url"" -Content ""URL: $url`nPath: $path"" -Source ""runtime""
+        }
     }
     $stub | Add-Member -MemberType ScriptMethod -Name 'DownloadData' -Value {
         param([string]$url)
-        Write-Layer -Description ""WebClient.DownloadData intercepted: $url"" -Content ""URL: $url"" -Source ""runtime""
+        if (-not [string]::IsNullOrWhiteSpace($url)) {
+            Write-Layer -Description ""WebClient.DownloadData intercepted: $url"" -Content ""URL: $url"" -Source ""runtime""
+        }
         return [byte[]]@()
     }
     $stub | Add-Member -MemberType ScriptMethod -Name 'UploadString' -Value {

@@ -251,6 +251,14 @@ public static class MitreTagging
             (@"(?i)Add-Type.*-MemberDefinition.*VirtualProtect.*AmsiScan", "T1562.001", "Defense Evasion", "AMSI Bypass (P/Invoke)", MatchTarget.Both),
             (@"(?i)ScriptBlock\.CheckRestrictedLanguage|LanguageMode", "T1562.001", "Defense Evasion", "CLM Bypass", MatchTarget.Both),
 
+            // === Registry modification via reg.exe ===
+            (@"(?i)\breg\s+add\b.*\\Run\b", "T1547.001", "Persistence", "Registry Run Keys / Startup Folder", MatchTarget.Both),
+            (@"(?i)\breg\s+add\b.*RunAsPPL", "T1003", "Credential Access", "OS Credential Dumping", MatchTarget.Both),
+            (@"(?i)\breg\s+add\b.*ProtectionMode", "T1562.001", "Defense Evasion", "Disable or Modify Tools", MatchTarget.Both),
+            (@"(?i)\breg\s+add\b.*Session Manager|SafeDllSearchMode", "T1574", "Defense Evasion", "Hijack Execution Flow", MatchTarget.Both),
+            (@"(?i)\breg\s+add\b.*\\Lsa\b", "T1003", "Credential Access", "OS Credential Dumping", MatchTarget.Both),
+            (@"(?i)Script host intercepted:\s*reg\b", "T1112", "Defense Evasion", "Modify Registry", MatchTarget.Desc),
+
             // === Obfuscation Techniques ===
             (@"(?i)\[char\]::ConvertFromUtf32", "T1027", "Defense Evasion", "Obfuscated Files or Information", MatchTarget.Content),
             (@"(?i)-split.*ForEach.*\[char\]|-split.*%\s*\{\s*\[char\]", "T1027", "Defense Evasion", "Obfuscated Files or Information", MatchTarget.Content),

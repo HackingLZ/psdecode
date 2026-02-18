@@ -50,7 +50,36 @@ param(
     [string]$Command
 )
 Process {
-    Process-CapturedLayer -Content $Command -Description ""IEX intercepted (layer $($script:LayerCount + 1))""
+    # Skip serialized response objects (noise from IEX(Invoke-WebRequest ...))
+    if ($Command -match '^\@\{StatusCode=') { return }
+    if ([string]::IsNullOrWhiteSpace($Command)) { return }
+
+    # Try to decode if content is pure base64 (IEX of encoded string)
+    $decoded = $null
+    $trimCmd = $Command.Trim()
+    if ($trimCmd -match '^[A-Za-z0-9+/]{20,}=*$') {
+        try {
+            $bytes = [System.Convert]::FromBase64String($trimCmd)
+            if ($bytes.Length -gt 4) {
+                $nullCount = 0
+                $checkLen = [Math]::Min($bytes.Length, 20)
+                for ($bi = 1; $bi -lt $checkLen; $bi += 2) {
+                    if ($bytes[$bi] -eq 0) { $nullCount++ }
+                }
+                if ($nullCount -ge ($checkLen / 4)) {
+                    $decoded = [System.Text.Encoding]::Unicode.GetString($bytes)
+                } else {
+                    $decoded = [System.Text.Encoding]::UTF8.GetString($bytes)
+                }
+            }
+        } catch {}
+    }
+
+    if ($decoded -and $decoded.Length -ge 4) {
+        Process-CapturedLayer -Content $decoded -Description ""IEX intercepted — base64 decoded (layer $($script:LayerCount + 1))""
+    } else {
+        Process-CapturedLayer -Content $Command -Description ""IEX intercepted (layer $($script:LayerCount + 1))""
+    }
 }
 ";
 

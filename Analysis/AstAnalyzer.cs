@@ -52,6 +52,12 @@ public static class AstAnalyzer
         // --- Detect XOR/ROT-N decode patterns ---
         ExtractXorRotPatterns(scriptText, outDir);
 
+        // --- Detect %base64% markers (Brazilian malware family) ---
+        ExtractBase64Markers(scriptText, outDir);
+
+        // --- Detect reversed string literals ---
+        ExtractReversedStrings(scriptText, outDir);
+
         if (ast == null) return;
 
         // --- Extract embedded base64 from string constants ---
@@ -213,6 +219,77 @@ public static class AstAnalyzer
         }
     }
 
+    /// <summary>
+    /// Checks if a decoded base64 string is trivially uninteresting (single PS keywords,
+    /// short enum values, etc.) and should not be emitted as a layer.
+    /// </summary>
+    private static bool IsTrivialDecode(string decoded)
+    {
+        string trimmed = decoded.Trim();
+
+        // Too short to be meaningful (single words, fragments)
+        if (trimmed.Length < 8) return true;
+
+        // Single-word PS preference values, enum names, user agent fragments, etc.
+        string[] trivialValues = {
+            "SilentlyContinue", "Continue", "Stop", "Inquire", "Ignore",
+            "Bypass", "Unrestricted", "RemoteSigned", "AllSigned", "Restricted",
+            "Hidden", "Normal", "Minimized", "Maximized",
+            "LocalApplicationData", "ApplicationData", "CommonApplicationData",
+            "DesktopDirectory", "MyDocuments", "ProgramFiles",
+            "UTF8", "Unicode", "ASCII", "Default",
+        };
+        foreach (var tv in trivialValues)
+        {
+            if (trimmed.Equals(tv, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+
+        // Single word with no spaces, dots, slashes, or special chars — likely a bare token
+        if (!trimmed.Contains(' ') && !trimmed.Contains('/') && !trimmed.Contains('\\') &&
+            !trimmed.Contains('.') && !trimmed.Contains(':') && !trimmed.Contains('$') &&
+            !trimmed.Contains('(') && !trimmed.Contains('{') && !trimmed.Contains('|') &&
+            !trimmed.Contains(';') && trimmed.Length < 30)
+        {
+            return true;
+        }
+
+        // User-agent fragments (Mozilla/X.X without full URL)
+        if (trimmed.StartsWith("Mozilla/", StringComparison.OrdinalIgnoreCase) && trimmed.Length < 20)
+            return true;
+
+        return false;
+    }
+
+    /// <summary>
+    /// Checks if a decoded string is itself base64 and recursively decodes it.
+    /// Returns the final decoded string and total depth.
+    /// </summary>
+    private static string RecursiveBase64Decode(string text, int maxDepth = 3)
+    {
+        string current = text;
+        for (int depth = 0; depth < maxDepth; depth++)
+        {
+            string clean = Regex.Replace(current.Trim(), @"[\r\n\s]", "");
+            if (clean.Length < 8) break;
+            if (!Regex.IsMatch(clean, @"^[A-Za-z0-9+/]+=*$")) break;
+
+            try
+            {
+                byte[] bytes = Convert.FromBase64String(clean);
+                if (bytes.Length <= 2) break;
+
+                int printable = bytes.Count(b => b >= 0x20 && b <= 0x7E);
+                if (printable < bytes.Length * 0.7) break;
+
+                string decoded = Encoding.UTF8.GetString(bytes);
+                if (string.IsNullOrWhiteSpace(decoded)) break;
+                current = decoded;
+            }
+            catch { break; }
+        }
+        return current;
+    }
+
     private static void ExtractBase64FromAst(Ast ast, string outDir)
     {
         var stringExprs = ast.FindAll(node => node is StringConstantExpressionAst, true);
@@ -258,12 +335,29 @@ public static class AstAnalyzer
                 if (!string.IsNullOrWhiteSpace(decoded) && decoded.Length >= 4)
                 {
                     int printable = decoded.Count(c => c >= 0x20 && c <= 0x7E);
-                    if (printable >= decoded.Length * 0.7)
+                    if (printable < decoded.Length * 0.7) continue;
+
+                    // Recursively decode if the result is itself base64
+                    string finalDecoded = RecursiveBase64Decode(decoded);
+                    if (finalDecoded != decoded)
                     {
-                        LayerWriter.WriteLayer(
-                            $"AST: decoded base64 from StringConstantExpression at line {sexpr.Extent.StartLineNumber}",
-                            content: decoded, source: "ast", outDir: outDir);
+                        // Skip trivially meaningless final decodes
+                        if (!IsTrivialDecode(finalDecoded))
+                        {
+                            LayerWriter.WriteLayer(
+                                $"AST: decoded nested base64 from line {sexpr.Extent.StartLineNumber} (recursive)",
+                                content: finalDecoded, source: "ast", outDir: outDir);
+                        }
+                        // Don't emit the intermediate base64 form - it's noise
+                        continue;
                     }
+
+                    // Skip trivially meaningless decodes
+                    if (IsTrivialDecode(decoded)) continue;
+
+                    LayerWriter.WriteLayer(
+                        $"AST: decoded base64 from StringConstantExpression at line {sexpr.Extent.StartLineNumber}",
+                        content: decoded, source: "ast", outDir: outDir);
                 }
             }
             catch { }
@@ -497,6 +591,82 @@ public static class AstAnalyzer
                     LayerWriter.WriteLayer($"AST: resolved $env:{varName} slicing", content: sb.ToString(), source: "ast", outDir: outDir);
             }
             catch { }
+        }
+    }
+
+    /// <summary>
+    /// Detect %base64% markers with encoded (and often reversed) URLs.
+    /// Common in Brazilian banking malware (andrefelipe family).
+    /// Pattern: '%base64%dHh0Lm9tcXM4OC9lb20ueG9idGFjLnNlbGlmLy86c3B0dGg='
+    /// Decodes to reversed URL: 'txt.omqs88/eom.xobtac.selif//:sptth' -> 'https://files.catbox.moe/88sqmo.txt'
+    /// </summary>
+    private static void ExtractBase64Markers(string text, string outDir)
+    {
+        // Match %base64%<encoded-data> patterns
+        foreach (Match m in Regex.Matches(text, @"%base64%([A-Za-z0-9+/=]{8,})"))
+        {
+            try
+            {
+                string b64 = m.Groups[1].Value;
+                byte[] bytes = Convert.FromBase64String(b64);
+                string decoded = Encoding.UTF8.GetString(bytes);
+                if (string.IsNullOrWhiteSpace(decoded) || decoded.Length < 4) continue;
+
+                // Check if it's a reversed URL
+                string reversed = new string(decoded.Reverse().ToArray());
+                if (Regex.IsMatch(reversed, @"^https?://"))
+                {
+                    LayerWriter.WriteLayer(
+                        $"AST: decoded reversed URL from %base64% marker",
+                        content: reversed, source: "ast", outDir: outDir);
+                }
+                else if (Regex.IsMatch(decoded, @"^https?://"))
+                {
+                    LayerWriter.WriteLayer(
+                        $"AST: decoded URL from %base64% marker",
+                        content: decoded, source: "ast", outDir: outDir);
+                }
+                else
+                {
+                    // Try reversed anyway — some may be partial paths
+                    int printable = decoded.Count(c => c >= 0x20 && c <= 0x7E);
+                    if (printable >= decoded.Length * 0.7)
+                    {
+                        // Check if reversed form looks more like a URL/path
+                        if (Regex.IsMatch(reversed, @"[a-zA-Z]+\.[a-zA-Z]{2,}"))
+                            LayerWriter.WriteLayer(
+                                $"AST: decoded reversed string from %base64% marker",
+                                content: reversed, source: "ast", outDir: outDir);
+                        else
+                            LayerWriter.WriteLayer(
+                                $"AST: decoded string from %base64% marker",
+                                content: decoded, source: "ast", outDir: outDir);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        // Note: CJK char -replace patterns (e.g. -replace '是我','A') are handled at runtime
+    }
+
+    /// <summary>
+    /// Detect string reversal patterns and decode them.
+    /// Common patterns: [array]::Reverse(), -join(''), reversed string concatenation
+    /// </summary>
+    private static void ExtractReversedStrings(string text, string outDir)
+    {
+        // Match reversed URLs in string constants: 'moc.elpmaxe.www//:sptth'
+        foreach (Match m in Regex.Matches(text, @"['""]([a-zA-Z0-9/.:\-_]{15,})['""]"))
+        {
+            string val = m.Groups[1].Value;
+            string reversed = new string(val.Reverse().ToArray());
+            if (Regex.IsMatch(reversed, @"^https?://[a-zA-Z0-9]") && !Regex.IsMatch(val, @"^https?://"))
+            {
+                LayerWriter.WriteLayer(
+                    $"AST: decoded reversed URL literal",
+                    content: reversed, source: "ast", outDir: outDir);
+            }
         }
     }
 

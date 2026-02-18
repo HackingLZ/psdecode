@@ -14,6 +14,7 @@ public static class LayerWriter
 {
     private static readonly object _lock = new();
     private static readonly HashSet<string> _seenKeys = new();
+    private static readonly HashSet<string> _seenContent = new();
     private static int _layerCount = 0;
     private const int MaxLayers = 32;
 
@@ -22,6 +23,7 @@ public static class LayerWriter
         lock (_lock)
         {
             _seenKeys.Clear();
+            _seenContent.Clear();
             _layerCount = 0;
         }
     }
@@ -60,11 +62,19 @@ public static class LayerWriter
             if (_layerCount >= MaxLayers) return;
             if (binaryContent == null && string.IsNullOrWhiteSpace(content)) return;
 
-            // Dedup using full content comparison (GetHashCode has collision risk)
+            // Dedup using description+content (catches exact repeats)
             string dedupKey = binaryContent != null
                 ? $"{description}|binary:{binaryContent.Length}"
                 : $"{description}|{content}";
             if (!_seenKeys.Add(dedupKey)) return;
+
+            // Content-only dedup: skip if identical content was already emitted under a
+            // different description (e.g., ScriptBlock.Invoke echoing ScriptHost content)
+            if (binaryContent == null && content != null)
+            {
+                string contentKey = content.Trim();
+                if (contentKey.Length > 0 && !_seenContent.Add(contentKey)) return;
+            }
 
             _layerCount++;
             int layerNum = _layerCount;

@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Management.Automation;
 using System.Management.Automation.Runspaces;
 using System.Text.RegularExpressions;
@@ -225,6 +227,7 @@ $script:MaxLayers = 32
 $script:OutputDir = '{escapedOutDir}'
 $script:FakeRegistry = @{{}}
 $script:SeenHashes = @{{}}
+$script:SeenContent = @{{}}
 $script:RealAddType = Get-Command -CommandType Cmdlet -Name 'Add-Type' -ErrorAction SilentlyContinue
 
 function Write-Layer {{
@@ -241,6 +244,16 @@ function Write-Layer {{
     $dedupKey = if ($null -ne $BinaryContent) {{ ""$Description|binary:$($BinaryContent.Length)"" }} else {{ ""$Description|$Content"" }}
     if ($script:SeenHashes.ContainsKey($dedupKey)) {{ return }}
     $script:SeenHashes[$dedupKey] = $true
+
+    # Content-only dedup: skip if identical content was already written under a different description
+    # (e.g., ScriptBlock.Invoke() echoing content already captured by ScriptHost proxy)
+    if ($null -eq $BinaryContent -and $Content) {{
+        $contentKey = $Content.Trim()
+        if ($contentKey.Length -gt 0) {{
+            if ($script:SeenContent.ContainsKey($contentKey)) {{ return }}
+            $script:SeenContent[$contentKey] = $true
+        }}
+    }}
 
     $script:LayerCount++
     $layerNum = $script:LayerCount
@@ -481,7 +494,36 @@ $wrapperModule = New-Module -Name 'Microsoft.PowerShell.Utility' -ScriptBlock {
             [string]$Command
         )
         Process {
-            Process-CapturedLayer -Content $Command -Description ""IEX intercepted via module-qualified call (layer $($script:LayerCount + 1))""
+            # Skip serialized response objects (noise from IEX(Invoke-WebRequest ...))
+            if ($Command -match '^\@\{StatusCode=') { return }
+            if ([string]::IsNullOrWhiteSpace($Command)) { return }
+
+            # Try to decode if content is pure base64
+            $decoded = $null
+            $trimCmd = $Command.Trim()
+            if ($trimCmd -match '^[A-Za-z0-9+/]{20,}=*$') {
+                try {
+                    $bytes = [System.Convert]::FromBase64String($trimCmd)
+                    if ($bytes.Length -gt 4) {
+                        $nullCount = 0
+                        $checkLen = [Math]::Min($bytes.Length, 20)
+                        for ($bi = 1; $bi -lt $checkLen; $bi += 2) {
+                            if ($bytes[$bi] -eq 0) { $nullCount++ }
+                        }
+                        if ($nullCount -ge ($checkLen / 4)) {
+                            $decoded = [System.Text.Encoding]::Unicode.GetString($bytes)
+                        } else {
+                            $decoded = [System.Text.Encoding]::UTF8.GetString($bytes)
+                        }
+                    }
+                } catch {}
+            }
+
+            if ($decoded -and $decoded.Length -ge 4) {
+                Process-CapturedLayer -Content $decoded -Description ""IEX intercepted — base64 decoded via module-qualified call (layer $($script:LayerCount + 1))""
+            } else {
+                Process-CapturedLayer -Content $Command -Description ""IEX intercepted via module-qualified call (layer $($script:LayerCount + 1))""
+            }
         }
     }
     Export-ModuleMember -Function 'Invoke-Expression'
@@ -659,6 +701,26 @@ Update-TypeData -TypeName 'System.Management.Automation.ScriptBlock' `
         // Check if primary hooks already captured layers — if so, be more selective
         int existingLayers = LayerWriter.GetLayerCount(_outputDir);
 
+        // Collect existing layer content for deduplication
+        var existingContent = new HashSet<string>();
+        if (existingLayers > 0)
+        {
+            foreach (var f in Directory.GetFiles(_outputDir, "layer_*.txt"))
+            {
+                try
+                {
+                    var lines = File.ReadAllLines(f);
+                    if (lines.Length > 1)
+                    {
+                        string body = string.Join("\n", lines.Skip(1)).Trim();
+                        if (body.Length > 30)
+                            existingContent.Add(body);
+                    }
+                }
+                catch { }
+            }
+        }
+
         int written = 0;
         foreach (var block in captured)
         {
@@ -681,12 +743,30 @@ Update-TypeData -TypeName 'System.Management.Automation.ScriptBlock' `
             if (trimmed.StartsWith("{", StringComparison.Ordinal) &&
                 trimmed.Contains("param(") && trimmed.Length < 200) continue;
 
+            // Skip PS response object toString (captured IEX of our stub response)
+            if (trimmed.StartsWith("@{StatusCode=") || trimmed.Contains("RawContent=; Headers="))
+                continue;
+
+            // Skip if content already exists in a prior layer (dedup against primary hooks)
+            if (existingContent.Contains(trimmed)) continue;
+            // Also check if any existing layer content is a substring or vice versa
+            bool isDuplicate = false;
+            foreach (var existing in existingContent)
+            {
+                if (existing.Contains(trimmed) || trimmed.Contains(existing))
+                {
+                    isDuplicate = true;
+                    break;
+                }
+            }
+            if (isDuplicate) continue;
+
             // If primary hooks already captured layers, only add blocks that look
             // like deobfuscated payloads (contain execution-relevant content)
             if (existingLayers > 0)
             {
                 bool looksInteresting = Regex.IsMatch(trimmed,
-                    @"(?i)Write-Output|Invoke-|Start-Process|DownloadString|FromBase64|Net\.WebClient|Add-Type|cmd\s+/c|powershell|IEX\b|Set-Content|Out-File");
+                    @"(?i)Invoke-(?!Expression\b)|Start-Process|DownloadString|DownloadFile|DownloadData|FromBase64|Net\.WebClient|Add-Type|cmd\s+/c|IEX\b|Set-Content|Out-File|New-Object|WebRequest|schtasks|reg\s+add|certutil|bitsadmin|\$env:|http[s]?://");
                 if (!looksInteresting) continue;
             }
 
@@ -697,6 +777,7 @@ Update-TypeData -TypeName 'System.Management.Automation.ScriptBlock' `
                 source: "scriptblock",
                 outDir: _outputDir);
             written++;
+            existingContent.Add(trimmed);
 
             if (written >= 10) break; // Safety cap
         }
